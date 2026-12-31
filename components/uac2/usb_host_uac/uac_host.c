@@ -1364,7 +1364,7 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
             }
             if (!present) {
                 p->sample_freq[p->sample_freq_type++] = 24000;
-                ESP_LOGW(TAG, "AUX2 CB5: enabled experimental 24000 Hz stereo line-in");
+                ESP_LOGE(TAG, "AUX2 CB5: enabled experimental 24000 Hz stereo line-in");
             }
         }
     }
@@ -1701,7 +1701,7 @@ static void aux2_cb5_rx_report(uac_iface_t *iface, const usb_transfer_t *xfer)
         offset += requested;
     }
     if (iface->cb5_rx_packets >= 1000) {
-        ESP_LOGW(TAG, "AUX2 CB5 RX packets=%lu bad=%lu bytes=%lu min=%lu max=%lu peak_L=%lu peak_R=%lu",
+        ESP_LOGE(TAG, "AUX2 CB5 RX packets=%lu bad=%lu bytes=%lu min=%lu max=%lu peak_L=%lu peak_R=%lu",
                  (unsigned long)iface->cb5_rx_packets, (unsigned long)iface->cb5_rx_bad,
                  (unsigned long)iface->cb5_rx_bytes,
                  (unsigned long)(iface->cb5_rx_min == UINT32_MAX ? 0 : iface->cb5_rx_min),
@@ -2252,7 +2252,7 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
                                                              current, sizeof(current)), "CB5 clock readback failed");
             UAC_RETURN_ON_ERROR(uac2_cs_request_get_clock_cur(iface->parent, clock_id, UAC2_CS_CLOCK_VALID_CONTROL,
                                                              &valid, 1), "CB5 clock validity failed");
-            ESP_LOGW(TAG, "AUX2 CB5 active clock=%lu valid=%u", (unsigned long)_uac_le32(current), (unsigned)valid);
+            ESP_LOGE(TAG, "AUX2 CB5 active clock=%lu valid=%u", (unsigned long)_uac_le32(current), (unsigned)valid);
             UAC_RETURN_ON_FALSE(_uac_le32(current) == 24000 && valid, ESP_ERR_INVALID_STATE,
                                 "CB5 clock did not retain valid 24000 Hz after selecting alternate");
             iface->cb5_rx_packets = iface->cb5_rx_bad = iface->cb5_rx_bytes = 0;
