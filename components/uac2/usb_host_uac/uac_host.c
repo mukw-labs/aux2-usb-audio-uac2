@@ -1189,6 +1189,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                     // keep the first (data) endpoint, ignore e.g. feedback endpoints
                     break;
                 }
+                ESP_LOGE(TAG, "AUX2 raw endpoint: speed=%d addr=0x%02x wMaxPacketSize=0x%04x (%u) interval=%u attr=0x%02x",
+                         (int)dev_info_local.speed, (unsigned)ep_desc->bEndpointAddress,
+                         (unsigned)ep_desc->wMaxPacketSize, (unsigned)ep_desc->wMaxPacketSize,
+                         (unsigned)ep_desc->bInterval, (unsigned)ep_desc->bmAttributes);
                 iface_alt->ep_addr = ep_desc->bEndpointAddress;
                 iface_alt->ep_mps = ep_desc->wMaxPacketSize;
                 iface_alt->ep_attr = ep_desc->bmAttributes;
@@ -3341,6 +3345,27 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
 
     // check if any alt setting meets the channels, sample frequency and bit resolution requirements
     // if not exist, return error. If exist, claim the interface and prepare transfer
+    ESP_LOGE(TAG, "AUX2 capture candidates: interface=%u requested_alt=%u count=%u",
+             (unsigned)iface->dev_info.iface_num, (unsigned)named_alt,
+             (unsigned)iface->dev_info.iface_alt_num);
+    for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
+        const uac_iface_alt_t *a = &iface->iface_alt[i];
+        ESP_LOGE(TAG, "AUX2 alt=%u ep=0x%02x mps=%u interval=%u channels=%u subframe=%u bits=%u clock=%u",
+                 (unsigned)a->alt_idx, (unsigned)a->ep_addr, (unsigned)a->ep_mps,
+                 (unsigned)a->interval, (unsigned)a->dev_alt_param.channels,
+                 (unsigned)a->dev_alt_param.subframe_size, (unsigned)a->dev_alt_param.bit_resolution,
+                 (unsigned)a->clock_id);
+        if (a->dev_alt_param.sample_freq_type) {
+            for (int j = 0; j < a->dev_alt_param.sample_freq_type; j++) {
+                ESP_LOGE(TAG, "AUX2 alt=%u supported_rate=%lu", (unsigned)a->alt_idx,
+                         (unsigned long)a->dev_alt_param.sample_freq[j]);
+            }
+        } else {
+            ESP_LOGE(TAG, "AUX2 alt=%u rate_range=%lu..%lu", (unsigned)a->alt_idx,
+                     (unsigned long)a->dev_alt_param.sample_freq_lower,
+                     (unsigned long)a->dev_alt_param.sample_freq_upper);
+        }
+    }
     iface->cur_alt = UINT8_MAX;
     for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
         if (named_alt && i != named_alt - 1) {
@@ -3400,8 +3425,8 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
         ESP_LOGD(TAG, "packet_size %" PRIu32 " / %" PRIu32 " bytes (frame_size=%" PRIu32 "), using fractional accumulator",
                  iface->packet_size, iface->packet_size + frame_size, frame_size);
     }
-    ESP_LOGE(TAG, "AUX2 stream: speed=%s interval=%u packets/sec=%lu rate=%lu channels=%u subframe=%u required=%lu endpoint_mps=%u",
-             is_high_speed ? "high" : "full/other", (unsigned)interval,
+    ESP_LOGE(TAG, "AUX2 stream: speed=%s(%d) interval=%u packets/sec=%lu rate=%lu channels=%u subframe=%u required=%lu endpoint_mps=%u",
+             is_high_speed ? "high" : "full/other", (int)dev_info.speed, (unsigned)interval,
              (unsigned long)iface->packets_per_sec, (unsigned long)sample_rate,
              (unsigned)iface->iface_alt[iface->cur_alt].dev_alt_param.channels,
              (unsigned)stream_subframe_size,
