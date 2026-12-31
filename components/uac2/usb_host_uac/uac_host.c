@@ -3515,6 +3515,30 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
             ESP_LOGE(TAG, "AUX2 clock=%u readback result=%s rate=%lu", (unsigned)clock, esp_err_to_name(err), (unsigned long)(err == ESP_OK ? _uac_le32(current) : 0));
             err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_CLOCK_VALID_CONTROL, &valid, 1);
             ESP_LOGE(TAG, "AUX2 clock=%u post-set validity result=%s valid=%u", (unsigned)clock, esp_err_to_name(err), (unsigned)valid);
+            // Probe only the CB5 line-in clock, without starting an isochronous stream.
+            if (clock == 2 && sample_rate == 48000 && !is_high_speed) {
+                const uint32_t probe_rates[] = {22050, 24000, 30000, 32000};
+                for (size_t p = 0; p < sizeof(probe_rates) / sizeof(probe_rates[0]); p++) {
+                    uint32_t requested = probe_rates[p];
+                    esp_err_t set_result = uac2_cs_request_set_clock_frequency(iface, clock, requested);
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    uint8_t readback[4] = {0};
+                    uint8_t clock_valid = 0;
+                    esp_err_t read_result = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_SAM_FREQ_CONTROL, readback, sizeof(readback));
+                    esp_err_t valid_result = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_CLOCK_VALID_CONTROL, &clock_valid, 1);
+                    uint32_t actual = read_result == ESP_OK ? _uac_le32(readback) : 0;
+                    ESP_LOGE(TAG, "AUX2 PROBE requested=%lu set=%s read=%s actual=%lu validity=%s valid=%u",
+                             (unsigned long)requested, esp_err_to_name(set_result), esp_err_to_name(read_result),
+                             (unsigned long)actual, esp_err_to_name(valid_result), (unsigned)clock_valid);
+                }
+                esp_err_t restore = uac2_cs_request_set_clock_frequency(iface, clock, sample_rate);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                uint8_t restored[4] = {0};
+                esp_err_t read_restore = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_SAM_FREQ_CONTROL, restored, sizeof(restored));
+                ESP_LOGE(TAG, "AUX2 RESTORE requested=%lu set=%s read=%s actual=%lu",
+                         (unsigned long)sample_rate, esp_err_to_name(restore), esp_err_to_name(read_restore),
+                         (unsigned long)(read_restore == ESP_OK ? _uac_le32(restored) : 0));
+            }
         }
         aux2_probe_descriptors(iface->parent);
     }
