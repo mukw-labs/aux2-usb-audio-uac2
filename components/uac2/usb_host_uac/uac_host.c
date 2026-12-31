@@ -1005,6 +1005,9 @@ static esp_err_t uac2_cs_request_get_sample_rates(uac_device_t *uac_device, uint
         const uint8_t *subrange = tmp + 2 + 12 * i;
         const uint32_t freq_min = _uac_le32(subrange);
         const uint32_t freq_max = _uac_le32(subrange + 4);
+        ESP_LOGE(TAG, "AUX2 clock=%u RANGE min=%lu max=%lu resolution=%lu",
+                 (unsigned)clock_id, (unsigned long)freq_min, (unsigned long)freq_max,
+                 (unsigned long)_uac_le32(subrange + 8));
         if (freq_min != freq_max) {
             // The parameters hold a continuous range or discrete rates, not both, so a range is only taken alone
             if (count == 0) {
@@ -3318,6 +3321,55 @@ esp_err_t uac_host_printf_device_param(uac_host_device_handle_t uac_dev_handle)
 
 // ------------------------ USB UAC Host driver API ----------------------------
 
+// Read-only diagnostics for the CB5; use the existing serialized control transfer path.
+static void aux2_dump_bytes(const char *label, const uint8_t *data, size_t length)
+{
+    for (size_t offset = 0; offset < length; offset += 16) {
+        char line[49] = {0};
+        size_t n = length - offset < 16 ? length - offset : 16;
+        for (size_t j = 0; j < n; j++) {
+            snprintf(line + j * 3, sizeof(line) - j * 3, "%02x ", (unsigned)data[offset + j]);
+        }
+        ESP_LOGE(TAG, "AUX2 %s %u: %s", label, (unsigned)offset, line);
+    }
+}
+
+static void aux2_probe_descriptors(uac_device_t *device)
+{
+    const usb_config_desc_t *config = NULL;
+    if (usb_host_get_active_config_descriptor(device->dev_hdl, &config) == ESP_OK && config) {
+        ESP_LOGE(TAG, "AUX2 active config length=%u", (unsigned)config->wTotalLength);
+        aux2_dump_bytes("active", (const uint8_t *)config, config->wTotalLength);
+    }
+    uint8_t data[UAC2_RANGE_MAX_LEN] = {0};
+    size_t actual = 0;
+    uac_cs_request_t req = {
+        .bmRequestType = 0x80, .bRequest = 0x06, .wValue = 0x0600,
+        .wIndex = 0, .wLength = 10, .data = data
+    };
+    esp_err_t err = uac_cs_request_get(device, &req, &actual);
+    ESP_LOGE(TAG, "AUX2 qualifier result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
+    if (err == ESP_OK && actual <= sizeof(data)) aux2_dump_bytes("qualifier", data, actual);
+    req.wValue = 0x0700;
+    req.wLength = 9;
+    actual = 0;
+    err = uac_cs_request_get(device, &req, &actual);
+    ESP_LOGE(TAG, "AUX2 other-speed header result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
+    if (err == ESP_OK && actual == 9) {
+        size_t total = data[2] | ((size_t)data[3] << 8);
+        aux2_dump_bytes("other-speed header", data, actual);
+        if (total >= 9 && total <= sizeof(data)) {
+            req.wLength = total;
+            actual = 0;
+            err = uac_cs_request_get(device, &req, &actual);
+            ESP_LOGE(TAG, "AUX2 other-speed result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
+            if (err == ESP_OK && actual <= sizeof(data)) aux2_dump_bytes("other-speed", data, actual);
+        } else {
+            ESP_LOGE(TAG, "AUX2 other-speed length=%u exceeds bounded diagnostic buffer or invalid", (unsigned)total);
+        }
+    }
+}
+
 esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const uac_host_stream_config_t *stream_config)
 {
     uac_iface_t *iface = get_iface_by_handle(uac_dev_handle);
@@ -3432,6 +3484,17 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
              (unsigned)stream_subframe_size,
              (unsigned long)(iface->packet_size + (iface->packet_size_frac ? frame_size : 0)),
              (unsigned)iface->iface_alt[iface->cur_alt].ep_mps);
+    if (iface->dev_info.VID == 0x0bda && iface->dev_info.PID == 0x4f26 &&
+        iface->packet_size + (iface->packet_size_frac ? frame_size : 0) > iface->iface_alt[iface->cur_alt].ep_mps) {
+        uint8_t clock = iface->iface_alt[iface->cur_alt].clock_id;
+        uint8_t current[4] = {0};
+        if (clock && iface->parent->bcd_adc == UAC2_BCD_ADC) {
+            esp_err_t err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_SAM_FREQ_CONTROL, current, sizeof(current));
+            ESP_LOGE(TAG, "AUX2 clock=%u CUR result=%s rate=%lu", (unsigned)clock, esp_err_to_name(err),
+                     (unsigned long)(err == ESP_OK ? _uac_le32(current) : 0));
+        }
+        aux2_probe_descriptors(iface->parent);
+    }
     UAC_GOTO_ON_FALSE((iface->packet_size + (iface->packet_size_frac ? frame_size : 0)) <= iface->iface_alt[iface->cur_alt].ep_mps,
                       ESP_ERR_INVALID_SIZE, "Calculated packet size exceeds endpoint max packet size");
     // The largest playback packet: one frame over the nominal size, or with feedback the most whole frames a value
