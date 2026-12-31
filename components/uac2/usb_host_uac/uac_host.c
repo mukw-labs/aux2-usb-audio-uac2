@@ -3400,7 +3400,7 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
         ESP_LOGD(TAG, "packet_size %" PRIu32 " / %" PRIu32 " bytes (frame_size=%" PRIu32 "), using fractional accumulator",
                  iface->packet_size, iface->packet_size + frame_size, frame_size);
     }
-    ESP_LOGW(TAG, "AUX2 stream: speed=%s interval=%u packets/sec=%lu rate=%lu channels=%u subframe=%u required=%lu endpoint_mps=%u",
+    ESP_LOGE(TAG, "AUX2 stream: speed=%s interval=%u packets/sec=%lu rate=%lu channels=%u subframe=%u required=%lu endpoint_mps=%u",
              is_high_speed ? "high" : "full/other", (unsigned)interval,
              (unsigned long)iface->packets_per_sec, (unsigned long)sample_rate,
              (unsigned)iface->iface_alt[iface->cur_alt].dev_alt_param.channels,
