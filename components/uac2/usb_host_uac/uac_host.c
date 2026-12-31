@@ -295,6 +295,7 @@ static esp_err_t uac_cs_request_get(uac_device_t *uac_device, const uac_cs_reque
 static esp_err_t uac_cs_request_set_ep_frequency(uac_iface_t *iface, uint8_t ep_addr, uint32_t freq);
 static void uac_check_ep_frequency(uac_iface_t *iface);
 static esp_err_t uac2_cs_request_set_clock_frequency(uac_iface_t *iface, uint8_t clock_id, uint32_t freq);
+static esp_err_t uac2_cs_request_get_clock_cur(uac_device_t *uac_device, uint8_t clock_id, uint8_t control, uint8_t *data, uint16_t length);
 static esp_err_t uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t freq);
 
 // --------------------------- Utility Functions --------------------------------
