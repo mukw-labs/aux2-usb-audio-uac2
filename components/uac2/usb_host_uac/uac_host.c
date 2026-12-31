@@ -3400,6 +3400,13 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
         ESP_LOGD(TAG, "packet_size %" PRIu32 " / %" PRIu32 " bytes (frame_size=%" PRIu32 "), using fractional accumulator",
                  iface->packet_size, iface->packet_size + frame_size, frame_size);
     }
+    ESP_LOGW(TAG, "AUX2 stream: speed=%s interval=%u packets/sec=%lu rate=%lu channels=%u subframe=%u required=%lu endpoint_mps=%u",
+             is_high_speed ? "high" : "full/other", (unsigned)interval,
+             (unsigned long)iface->packets_per_sec, (unsigned long)sample_rate,
+             (unsigned)iface->iface_alt[iface->cur_alt].dev_alt_param.channels,
+             (unsigned)stream_subframe_size,
+             (unsigned long)(iface->packet_size + (iface->packet_size_frac ? frame_size : 0)),
+             (unsigned)iface->iface_alt[iface->cur_alt].ep_mps);
     UAC_GOTO_ON_FALSE((iface->packet_size + (iface->packet_size_frac ? frame_size : 0)) <= iface->iface_alt[iface->cur_alt].ep_mps,
                       ESP_ERR_INVALID_SIZE, "Calculated packet size exceeds endpoint max packet size");
     // The largest playback packet: one frame over the nominal size, or with feedback the most whole frames a value
