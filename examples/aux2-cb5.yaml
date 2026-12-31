@@ -1,0 +1,75 @@
+# Merge as a package into an existing official AUX-2 configuration.
+substitutions:
+  usb_sample_rate: "48000"
+
+external_components:
+  - source: github://mukw-labs/aux2-usb-audio-uac2@main
+    components: [uac2, usb_audio]
+    refresh: 0s
+
+logger:
+  level: DEBUG
+
+usb_host:
+  enable_hubs: true
+uac2:
+  microphone_interface: 2
+usb_audio:
+  id: usb_audio_hub
+microphone:
+  - platform: usb_audio
+    id: usb_line_input
+    sample_rate: ${usb_sample_rate}
+    bits_per_sample: 16bit
+    num_channels: 2
+sendspin:
+  id: sendspin_hub
+  task_stack_in_psram: true
+  source:
+    microphone:
+      id: record_player_source
+      microphone: usb_line_input
+      channels: [0, 1]
+      bits_per_sample: 16
+    task_stack_in_psram: true
+select:
+  - platform: usb_audio
+    type: input
+    name: Preferred USB Input
+text_sensor:
+  - platform: usb_audio
+    type: input
+    name: USB Input in Use
+switch:
+  - id: !extend usb_device_power_switch
+    restore_mode: ALWAYS_ON
+    disabled_by_default: false
+  - platform: template
+    id: record_player_enabled
+    name: Record Player Input
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - sound_level.start: usb_input_meter
+      - sendspin.source.set_signal:
+          present: true
+    turn_off_action:
+      - sendspin.source.set_signal:
+          present: false
+      - sound_level.stop: usb_input_meter
+sensor:
+  - platform: sound_level
+    id: usb_input_meter
+    microphone:
+      microphone: usb_line_input
+      channels: [0, 1]
+    passive: false
+    measurement_duration: 500ms
+    rms:
+      name: Record Player Input Level
+      filters:
+        - lambda: 'return std::isfinite(x) ? x : -120.0f;'
+    peak:
+      name: Record Player Peak Level
+      filters:
+        - lambda: 'return std::isfinite(x) ? x : -120.0f;'
