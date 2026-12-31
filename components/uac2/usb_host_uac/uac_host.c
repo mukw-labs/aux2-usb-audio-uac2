@@ -139,7 +139,7 @@ static const char *TAG = "uac-host";
 #define UAC2_RANGE_MAX_SUBRANGES            (16)
 // A sample rate RANGE answer is the largest control transfer: wNumSubRanges, then MIN, MAX and RES of each subrange
 #define UAC2_RANGE_MAX_LEN                  (2 + 12 * UAC2_RANGE_MAX_SUBRANGES)
-#define CTRL_XFER_BUF_SIZE                  (USB_SETUP_PACKET_SIZE + UAC2_RANGE_MAX_LEN)
+#define CTRL_XFER_BUF_SIZE                  (USB_SETUP_PACKET_SIZE + 2048)
 
 /**
  * @brief UAC Device structure.
@@ -3322,26 +3322,40 @@ esp_err_t uac_host_printf_device_param(uac_host_device_handle_t uac_dev_handle)
 // ------------------------ USB UAC Host driver API ----------------------------
 
 // Read-only diagnostics for the CB5; use the existing serialized control transfer path.
-static void aux2_dump_bytes(const char *label, const uint8_t *data, size_t length)
+static void aux2_dump_endpoints(const char *label, const uint8_t *data, size_t length)
 {
-    for (size_t offset = 0; offset < length; offset += 16) {
-        char line[49] = {0};
-        size_t n = length - offset < 16 ? length - offset : 16;
-        for (size_t j = 0; j < n; j++) {
-            snprintf(line + j * 3, sizeof(line) - j * 3, "%02x ", (unsigned)data[offset + j]);
+    unsigned iface = 255, alt = 0;
+    bool audio = false;
+    for (size_t offset = 0; offset + 2 <= length;) {
+        const uint8_t *d = data + offset;
+        size_t n = d[0];
+        if (n < 2 || n > length - offset) break;
+        if (d[1] == 4 && n >= 9) {
+            iface = d[2]; alt = d[3]; audio = d[5] == 1 && d[6] == 2;
+        } else if (d[1] == 5 && n >= 7 && audio && iface == 2) {
+            ESP_LOGE(TAG, "AUX2 %s iface=%u alt=%u ep=0x%02x mps=%u interval=%u attr=0x%02x",
+                     label, iface, alt, (unsigned)d[2], (unsigned)(d[4] | (d[5] << 8)),
+                     (unsigned)d[6], (unsigned)d[3]);
         }
-        ESP_LOGE(TAG, "AUX2 %s %u: %s", label, (unsigned)offset, line);
+        offset += n;
     }
 }
 
 static void aux2_probe_descriptors(uac_device_t *device)
 {
+    const usb_device_desc_t *desc = NULL;
+    if (usb_host_get_device_descriptor(device->dev_hdl, &desc) == ESP_OK && desc) {
+        ESP_LOGE(TAG, "AUX2 device VID=%04x PID=%04x bcdDevice=%04x bcdUSB=%04x",
+                 (unsigned)desc->idVendor, (unsigned)desc->idProduct,
+                 (unsigned)desc->bcdDevice, (unsigned)desc->bcdUSB);
+    }
     const usb_config_desc_t *config = NULL;
     if (usb_host_get_active_config_descriptor(device->dev_hdl, &config) == ESP_OK && config) {
         ESP_LOGE(TAG, "AUX2 active config length=%u", (unsigned)config->wTotalLength);
-        aux2_dump_bytes("active", (const uint8_t *)config, config->wTotalLength);
+        aux2_dump_endpoints("ACTIVE", (const uint8_t *)config, config->wTotalLength);
     }
-    uint8_t data[UAC2_RANGE_MAX_LEN] = {0};
+    uint8_t *data = calloc(1, 2048);
+    if (!data) return;
     size_t actual = 0;
     uac_cs_request_t req = {
         .bmRequestType = 0x80, .bRequest = 0x06, .wValue = 0x0600,
@@ -3349,7 +3363,7 @@ static void aux2_probe_descriptors(uac_device_t *device)
     };
     esp_err_t err = uac_cs_request_get(device, &req, &actual);
     ESP_LOGE(TAG, "AUX2 qualifier result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
-    if (err == ESP_OK && actual <= sizeof(data)) aux2_dump_bytes("qualifier", data, actual);
+    if (err == ESP_OK && actual == 10) ESP_LOGE(TAG, "AUX2 qualifier USB=%02x%02x configs=%u", (unsigned)data[3], (unsigned)data[2], (unsigned)data[8]);
     req.wValue = 0x0700;
     req.wLength = 9;
     actual = 0;
@@ -3357,17 +3371,17 @@ static void aux2_probe_descriptors(uac_device_t *device)
     ESP_LOGE(TAG, "AUX2 other-speed header result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
     if (err == ESP_OK && actual == 9) {
         size_t total = data[2] | ((size_t)data[3] << 8);
-        aux2_dump_bytes("other-speed header", data, actual);
-        if (total >= 9 && total <= sizeof(data)) {
+        if (total >= 9 && total <= 2048) {
             req.wLength = total;
             actual = 0;
             err = uac_cs_request_get(device, &req, &actual);
             ESP_LOGE(TAG, "AUX2 other-speed result=%s length=%u", esp_err_to_name(err), (unsigned)actual);
-            if (err == ESP_OK && actual <= sizeof(data)) aux2_dump_bytes("other-speed", data, actual);
+            if (err == ESP_OK && actual <= 2048) aux2_dump_endpoints("OTHER", data, actual);
         } else {
             ESP_LOGE(TAG, "AUX2 other-speed length=%u exceeds bounded diagnostic buffer or invalid", (unsigned)total);
         }
     }
+    free(data);
 }
 
 esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const uac_host_stream_config_t *stream_config)
@@ -3492,6 +3506,15 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
             esp_err_t err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_SAM_FREQ_CONTROL, current, sizeof(current));
             ESP_LOGE(TAG, "AUX2 clock=%u CUR result=%s rate=%lu", (unsigned)clock, esp_err_to_name(err),
                      (unsigned long)(err == ESP_OK ? _uac_le32(current) : 0));
+            uint8_t valid = 0;
+            err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_CLOCK_VALID_CONTROL, &valid, 1);
+            ESP_LOGE(TAG, "AUX2 clock=%u validity result=%s valid=%u", (unsigned)clock, esp_err_to_name(err), (unsigned)valid);
+            err = uac2_cs_request_set_clock_frequency(iface, clock, sample_rate);
+            ESP_LOGE(TAG, "AUX2 clock=%u SET requested=%lu result=%s", (unsigned)clock, (unsigned long)sample_rate, esp_err_to_name(err));
+            err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_SAM_FREQ_CONTROL, current, sizeof(current));
+            ESP_LOGE(TAG, "AUX2 clock=%u readback result=%s rate=%lu", (unsigned)clock, esp_err_to_name(err), (unsigned long)(err == ESP_OK ? _uac_le32(current) : 0));
+            err = uac2_cs_request_get_clock_cur(iface->parent, clock, UAC2_CS_CLOCK_VALID_CONTROL, &valid, 1);
+            ESP_LOGE(TAG, "AUX2 clock=%u post-set validity result=%s valid=%u", (unsigned)clock, esp_err_to_name(err), (unsigned)valid);
         }
         aux2_probe_descriptors(iface->parent);
     }
