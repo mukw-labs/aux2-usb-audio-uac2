@@ -230,7 +230,7 @@ typedef struct uac_interface {
                                                     Written by the feedback callback, read by whoever fills a transfer */
     uint32_t fb_accum_q16;                     /*!< UAC 2.0: running fractional frame accumulator for fb_frames_q16 */
     // What a playback stream did since the last report, see _uac_report_tx_stats()
-    // CB5 24 kHz diagnostic counters, written by the RX callback.
+    // CB5 experimental capture diagnostic counters, written by the RX callback.
     uint32_t cb5_rx_packets, cb5_rx_bad, cb5_rx_bytes;
     uint32_t cb5_rx_min, cb5_rx_max, cb5_rx_peak_l, cb5_rx_peak_r;
     uint32_t stat_tx_xfers;                    /*!< completed playback transfers */
@@ -1342,8 +1342,8 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
     // VID, PID
     uac_iface->dev_info.VID = desc->idVendor;
     uac_iface->dev_info.PID = desc->idProduct;
-    // CB5's Full-Speed stereo line-in accepts 24 kHz on clock 2 despite omitting it
-    // from GET_RANGE on this device. Expose it only on the tested 16-bit setting.
+    // CB5's Full-Speed stereo line-in accepts 24 and 30 kHz on clock 2 despite
+    // omitting them from GET_RANGE. Expose only on the tested 16-bit setting.
     if (is_uac2 && dev_info.speed == USB_SPEED_FULL &&
         desc->idVendor == 0x0bda && desc->idProduct == 0x4f26 &&
         uac_iface->dev_info.type == UAC_STREAM_RX && uac_iface->dev_info.iface_num == 2) {
@@ -1356,15 +1356,19 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 p->sample_freq_type == 0 || p->sample_freq_type >= UAC_FREQ_NUM_MAX) {
                 continue;
             }
-            bool present = false;
-            for (int j = 0; j < p->sample_freq_type; j++) {
-                if (p->sample_freq[j] == 24000) {
-                    present = true;
+            const uint32_t test_rates[] = {24000, 30000};
+            for (size_t r = 0; r < sizeof(test_rates) / sizeof(test_rates[0]); r++) {
+                bool present = false;
+                for (int j = 0; j < p->sample_freq_type; j++) {
+                    if (p->sample_freq[j] == test_rates[r]) {
+                        present = true;
+                    }
                 }
-            }
-            if (!present) {
-                p->sample_freq[p->sample_freq_type++] = 24000;
-                ESP_LOGE(TAG, "AUX2 CB5: enabled experimental 24000 Hz stereo line-in");
+                if (!present && p->sample_freq_type < UAC_FREQ_NUM_MAX) {
+                    p->sample_freq[p->sample_freq_type++] = test_rates[r];
+                    ESP_LOGE(TAG, "AUX2 CB5: enabled experimental %lu Hz stereo line-in",
+                             (unsigned long)test_rates[r]);
+                }
             }
         }
     }
@@ -1668,7 +1672,7 @@ static bool aux2_cb5_capture_test(const uac_iface_t *iface)
     return iface->dev_info.VID == 0x0bda && iface->dev_info.PID == 0x4f26 &&
            iface->dev_info.iface_num == 2 && iface->dev_info.type == UAC_STREAM_RX &&
            a->alt_idx == 1 && a->clock_id == 2 && a->ep_addr == 0x82 &&
-           a->ep_mps == 124 && a->cur_sampling_freq == 24000 &&
+           a->ep_mps == 124 && (a->cur_sampling_freq == 24000 || a->cur_sampling_freq == 30000) &&
            a->dev_alt_param.channels == 2 && a->dev_alt_param.subframe_size == 2 &&
            a->dev_alt_param.bit_resolution == 16 && iface->packets_per_sec == 1000;
 }
@@ -1701,7 +1705,9 @@ static void aux2_cb5_rx_report(uac_iface_t *iface, const usb_transfer_t *xfer)
         offset += requested;
     }
     if (iface->cb5_rx_packets >= 1000) {
-        ESP_LOGE(TAG, "AUX2 CB5 RX packets=%lu bad=%lu bytes=%lu min=%lu max=%lu peak_L=%lu peak_R=%lu",
+        ESP_LOGE(TAG, "AUX2 CB5 RX rate=%lu nominal=%lu packets=%lu bad=%lu bytes=%lu min=%lu max=%lu peak_L=%lu peak_R=%lu",
+                 (unsigned long)iface->iface_alt[iface->cur_alt].cur_sampling_freq,
+                 (unsigned long)iface->packet_size,
                  (unsigned long)iface->cb5_rx_packets, (unsigned long)iface->cb5_rx_bad,
                  (unsigned long)iface->cb5_rx_bytes,
                  (unsigned long)(iface->cb5_rx_min == UINT32_MAX ? 0 : iface->cb5_rx_min),
@@ -2253,8 +2259,8 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
             UAC_RETURN_ON_ERROR(uac2_cs_request_get_clock_cur(iface->parent, clock_id, UAC2_CS_CLOCK_VALID_CONTROL,
                                                              &valid, 1), "CB5 clock validity failed");
             ESP_LOGE(TAG, "AUX2 CB5 active clock=%lu valid=%u", (unsigned long)_uac_le32(current), (unsigned)valid);
-            UAC_RETURN_ON_FALSE(_uac_le32(current) == 24000 && valid, ESP_ERR_INVALID_STATE,
-                                "CB5 clock did not retain valid 24000 Hz after selecting alternate");
+            UAC_RETURN_ON_FALSE(_uac_le32(current) == iface->iface_alt[iface->cur_alt].cur_sampling_freq && valid,
+                                ESP_ERR_INVALID_STATE, "CB5 clock did not retain the requested rate after selecting alternate");
             iface->cb5_rx_packets = iface->cb5_rx_bad = iface->cb5_rx_bytes = 0;
             iface->cb5_rx_max = iface->cb5_rx_peak_l = iface->cb5_rx_peak_r = 0;
             iface->cb5_rx_min = UINT32_MAX;
